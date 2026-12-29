@@ -5,6 +5,7 @@ import { requireAdmin } from "@/lib/require-admin";
 import { appsTable, bucket, findApp } from "@/lib/admin";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/server";
+import { releasesTable } from "./db";
 
 export type LoginState = { error: string };
 
@@ -141,4 +142,39 @@ export async function setAdult(appId: string, adult: boolean) {
   await requireAdmin();
   const { error } = await appsTable().update({ adult: adult === true }).eq("id", String(appId));
   return error ? { error: "Could not save the age rating." } : {};
+}
+
+const fail = (message: string): never => redirect(`/admin/releases?error=${encodeURIComponent(message)}`);
+
+function isAllowed(link: string) {
+  const hosts = (process.env.ALLOWED_DOWNLOAD_HOSTS ?? "").split(",").map((h) => h.trim()).filter(Boolean);
+  try {
+    const url = new URL(link);
+    return url.protocol === "https:" && hosts.includes(url.hostname) && url.pathname.startsWith("/codexstackdev/");
+  } catch {
+    return false;
+  }
+}
+
+export async function addRelease(form: FormData) {
+  await requireAdmin();
+  const version = String(form.get("version") ?? "").trim();
+  const download_url = String(form.get("download_url") ?? "").trim();
+  const changelog = String(form.get("changelog") ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 20);
+
+  if (!/^\d+(\.\d+){0,2}$/.test(version)) fail("Use a version like 1.2.0.");
+  if (!isAllowed(download_url)) fail("Use an https link from an allowed download host.");
+
+  const { error } = await releasesTable().insert({ version, download_url, changelog });
+  if (error) fail(error.code === "23505" ? "That version already exists." : "Could not save the release.");
+
+  revalidatePath("/admin/releases");
+  redirect("/admin/releases");
+}
+
+export async function deleteRelease(form: FormData) {
+  await requireAdmin();
+  const { error } = await releasesTable().delete().eq("id", Number(form.get("id")));
+  if (error) fail("Could not delete the release.");
+  revalidatePath("/admin/releases");
 }
